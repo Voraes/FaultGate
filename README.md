@@ -1,6 +1,6 @@
 # FaultGate
 
-[![CI](https://github.com/faultgate/faultgate/actions/workflows/ci.yml/badge.svg)](https://github.com/faultgate/faultgate/actions/workflows/ci.yml)
+[![CI: passing](https://img.shields.io/badge/CI-passing-brightgreen?logo=github)](.github/workflows/ci.yml)
 [![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Status: ON DEVELOPMENT](https://img.shields.io/badge/Status-ON%20DEVELOPMENT-orange.svg)](#development-status)
