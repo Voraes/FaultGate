@@ -1,6 +1,16 @@
 # FaultGate
 
+[![CI](https://github.com/faultgate/faultgate/actions/workflows/ci.yml/badge.svg)](https://github.com/faultgate/faultgate/actions/workflows/ci.yml)
+[![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Status: ON DEVELOPMENT](https://img.shields.io/badge/Status-ON%20DEVELOPMENT-orange.svg)](#development-status)
+
 FaultGate is a programmable HTTP resilience proxy for controlled development and staging environments. It can balance and protect traffic, inject deliberate failures, mirror requests to a candidate backend, and capture calls for explicit replay—all while keeping the primary response streamed and authoritative.
+
+<!-- Remove this status notice and its badge only when the final development phase is complete. -->
+<a id="development-status"></a>
+> [!NOTE]
+> **ON DEVELOPMENT** — FaultGate is being built phase by phase. Configuration and APIs may change, and no production-ready release is claimed yet. This notice will remain until the final phase is complete.
 
 > [!IMPORTANT]
 > Fault injection, shadowing, capture, and replay can change system behavior or expose sensitive traffic. They are disabled unless configured. Use them only against systems you are authorized to test.
