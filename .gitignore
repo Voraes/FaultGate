@@ -1,0 +1,7 @@
+/bin/
+/dist/
+*.prof
+*.test
+.DS_Store
+.faultgate-captures.json
+.faultgate-captures.json.tmp

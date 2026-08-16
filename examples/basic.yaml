@@ -1,0 +1,51 @@
+server:
+  listen: ":8080"
+  shutdownTimeout: 10s
+  logLevel: info
+
+transport:
+  connectTimeout: 2s
+  responseHeaderTimeout: 5s
+
+routes:
+  - name: payments
+    match:
+      pathPrefix: /payments
+      methods: [GET, POST]
+    rewrite:
+      stripPrefix: /payments
+    upstreams:
+      - name: payment-1
+        url: http://127.0.0.1:9001
+        weight: 2
+      - name: payment-2
+        url: http://127.0.0.1:9002
+        weight: 1
+      - name: payment-3
+        url: http://127.0.0.1:9003
+        weight: 1
+    loadBalancing:
+      strategy: weighted-round-robin
+    timeout:
+      request: 2s
+    retry:
+      attempts: 3
+      backoff: exponential-jitter
+      initialDelay: 50ms
+      maxDelay: 500ms
+      jitter: 0.2
+      maxBodyBytes: 1048576
+    circuitBreaker:
+      failureThreshold: 5
+      openDuration: 30s
+      halfOpenProbeLimit: 1
+    rateLimit:
+      requests: 100
+      window: 1s
+      burst: 20
+    healthCheck:
+      path: /health
+      interval: 5s
+      timeout: 1s
+      healthyThreshold: 2
+      unhealthyThreshold: 3

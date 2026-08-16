@@ -1,0 +1,62 @@
+server:
+  listen: ":8080"
+  shutdownTimeout: 10s
+  logLevel: info
+
+capture:
+  enabled: true
+  file: .faultgate-captures.json
+  capacity: 500
+  maxBodyBytes: 65536
+
+routes:
+  - name: payments-lab
+    match:
+      pathPrefix: /payments
+    rewrite:
+      stripPrefix: /payments
+    upstreams:
+      - name: payment-1
+        url: http://127.0.0.1:9001
+      - name: payment-2
+        url: http://127.0.0.1:9002
+    loadBalancing:
+      strategy: least-connections
+    timeout:
+      request: 2s
+    retry:
+      attempts: 3
+      backoff: exponential-jitter
+      initialDelay: 50ms
+      maxDelay: 500ms
+    circuitBreaker:
+      failureThreshold: 3
+      openDuration: 10s
+      halfOpenProbeLimit: 1
+    healthCheck:
+      path: /health
+      interval: 2s
+      timeout: 500ms
+      healthyThreshold: 2
+      unhealthyThreshold: 2
+    fault:
+      seed: 42
+      match:
+        methods: [GET]
+        pathPrefix: /payments/chaos
+        header:
+          name: X-Fault-Test
+          value: enabled
+      latency:
+        probability: 0.25
+        delay: 400ms
+      error:
+        probability: 0.10
+        status: 503
+    shadow:
+      url: http://127.0.0.1:9004
+      percentage: 25
+      concurrencyLimit: 8
+      timeout: 750ms
+      maxBodyBytes: 65536
+      compareHeaders: [Content-Type]
