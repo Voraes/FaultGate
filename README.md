@@ -1,15 +1,36 @@
 # FaultGate
 
-FaultGate is a programmable HTTP resilience proxy written in Go. It routes and protects traffic, injects controlled failures, mirrors requests to candidate backends, and captures reproducible calls without turning the primary path into a buffering pipeline.
+FaultGate is a programmable HTTP resilience proxy for controlled development and staging environments. It can balance and protect traffic, inject deliberate failures, mirror requests to a candidate backend, and capture calls for explicit replay—all while keeping the primary response streamed and authoritative.
+
+> [!IMPORTANT]
+> Fault injection, shadowing, capture, and replay can change system behavior or expose sensitive traffic. They are disabled unless configured. Use them only against systems you are authorized to test.
+
+## What it does
+
+| Capability | Behavior |
+| --- | --- |
+| Routing | Exact or segment-aware prefix matching, method filters, and prefix rewriting |
+| Load balancing | Round robin, random, least connections, and smooth weighted round robin |
+| Resilience | Request/connect/header timeouts, bounded retries, circuit breakers, rate limits, and active health checks |
+| Fault injection | Seedable latency, HTTP errors, and safe connection-like failures scoped by method, path, or header |
+| Shadow traffic | Percentage sampling with isolated timeouts, connection pools, concurrency, and body limits |
+| Capture and replay | Bounded persistent captures, default secret redaction, and confirmation-gated CLI replay |
+
+FaultGate currently implements project phases 1–3. A dashboard, external metrics endpoint, performance hardening, fuzzing, and release packaging are planned but are not presented here as finished features.
 
 ## Quick start
 
+Requirements: Go 1.26 or newer and `curl`.
+
+Build the proxy and example backend:
+
 ```sh
+mkdir -p bin
 go build -o bin/faultgate ./cmd/faultgate
 go build -o bin/example-upstream ./cmd/example-upstream
 ```
 
-Start three distinguishable local services:
+In three terminals, start the example backends:
 
 ```sh
 ./bin/example-upstream -listen :9001 -name payment-1
@@ -17,33 +38,38 @@ Start three distinguishable local services:
 ./bin/example-upstream -listen :9003 -name payment-3
 ```
 
-Then validate, run, and send traffic:
+In a fourth terminal, validate and start FaultGate:
 
 ```sh
 ./bin/faultgate validate examples/basic.yaml
 ./bin/faultgate run examples/basic.yaml
-curl -s http://127.0.0.1:8080/payments/orders
 ```
 
-## Features
+Send several requests to see weighted routing in action:
 
-- Exact-path and segment-aware path-prefix matching, optionally constrained by HTTP method.
-- Round robin, uniform random, least connections, and smooth weighted round robin.
-- Request timeouts plus distinct connection and response-header timeouts.
-- Fixed, exponential, and exponential-with-jitter retry backoff.
-- Conservative retries for `GET`, `HEAD`, and `OPTIONS`; unsafe methods require explicit opt-in.
-- Bounded body replay with a 1 MiB default and 64 MiB configuration ceiling.
-- Concurrent per-upstream circuit breakers with closed, open, and bounded half-open states.
-- Route token buckets with no per-request goroutines.
-- Active health checks with transition thresholds and deterministic shutdown.
-- Passive request, activity, result, latency, retry, and rejection counters.
-- Streaming, cancellation propagation, connection pooling, structured logging, and graceful shutdown.
-- Seeded latency, HTTP-error, and safe connection-like fault injection with method/path/header scoping.
-- Percentage-sampled shadow traffic with bounded concurrency, timeout, body limits, and asynchronous comparisons.
-- Bounded persistent request capture with sensitive-header redaction.
-- Explicit CLI replay that refuses incomplete bodies and requires `--confirm`.
+```sh
+for i in 1 2 3 4 5 6; do
+  curl -s http://127.0.0.1:8080/payments/orders
+done
+```
+
+FaultGate strips `/payments` before forwarding, so each backend receives `/orders`.
+
+## CLI
+
+```text
+faultgate run <config.yaml>
+faultgate validate <config.yaml>
+faultgate replay --to <base-url> --confirm <config.yaml> <request-id>
+faultgate version
+faultgate help
+```
+
+Always run `validate` before deploying a configuration. Parsing is strict: unknown fields, invalid URLs, unsafe limits, duplicate names, and incompatible policy values fail before the proxy opens a listening socket.
 
 ## Configuration
+
+The following example shows all major capabilities together. For a safer starting point, use [`examples/basic.yaml`](examples/basic.yaml). For a fault/shadow/capture lab, use [`examples/resilience-lab.yaml`](examples/resilience-lab.yaml).
 
 ```yaml
 server:
@@ -58,7 +84,7 @@ transport:
 capture:
   enabled: true
   file: .faultgate-captures.json
-  capacity: 1000
+  capacity: 500
   maxBodyBytes: 65536
   redactHeaders: [X-Internal-Token]
 
@@ -81,7 +107,7 @@ routes:
     timeout:
       request: 2s
     retry:
-      attempts: 3 # maximum total attempts, including the first
+      attempts: 3
       backoff: exponential-jitter
       initialDelay: 50ms
       maxDelay: 500ms
@@ -102,16 +128,25 @@ routes:
       timeout: 1s
       healthyThreshold: 2
       unhealthyThreshold: 3
-    # Faults are never active unless a probability is greater than zero.
+
+    # Faults remain inactive when every probability is zero.
     fault:
       seed: 42
       match:
         methods: [GET]
-        pathPrefix: /payments/test
-        header: {name: X-Fault-Test, value: enabled}
-      latency: {probability: 0.10, delay: 500ms}
-      error: {probability: 0.05, status: 503}
-      connection: {probability: 0.01}
+        pathPrefix: /payments/chaos
+        header:
+          name: X-Fault-Test
+          value: enabled
+      latency:
+        probability: 0.10
+        delay: 500ms
+      error:
+        probability: 0.05
+        status: 503
+      connection:
+        probability: 0.01
+
     shadow:
       url: http://127.0.0.1:9004
       percentage: 10
@@ -121,86 +156,146 @@ routes:
       compareHeaders: [Content-Type]
 ```
 
-Configuration parsing rejects unknown fields and invalid policy combinations before opening a socket. Routes are evaluated in order and the first match wins. Prefix matching respects segment boundaries, so `/api` does not match `/apix`. Prefix stripping preserves encoded path semantics and upstream base paths.
+Routes are evaluated in order; the first match wins. Prefixes are segment-aware, so `/api` matches `/api/orders` but not `/apix`. Rewriting preserves encoded paths, queries, and any base path configured on the selected upstream.
 
-## Retries and timeouts
+### Important defaults and limits
 
-`attempts` includes the initial request and is capped at 10. Retries may select a different eligible backend and occur only for transport failures and 5xx responses. A route timeout covers backend selection, backoff, upstream work, and response streaming. Connection and response-header timeouts remain separate transport controls.
+| Setting | Default | Limit or meaning |
+| --- | ---: | --- |
+| `retry.attempts` | `1` | Maximum `10`; includes the first attempt |
+| `retry.maxBodyBytes` | `1048576` | Maximum 64 MiB |
+| `shadow.percentage` | `100` when shadow is configured | Greater than `0`, at most `100` |
+| `shadow.concurrencyLimit` | `10` | Maximum `1000`; excess work is dropped |
+| `shadow.timeout` | `1s` | Independent from the primary request |
+| `shadow.maxBodyBytes` | `1048576` | Maximum 16 MiB |
+| `capture.capacity` | `1000` | Maximum `10000`, subject to aggregate memory limits |
+| `capture.maxBodyBytes` | `65536` | Maximum 1 MiB per record |
 
-Retries do not consume additional rate-limit tokens. By default only `GET`, `HEAD`, and `OPTIONS` are retryable. Set `retryUnsafe: true` only when duplicate side effects are acceptable.
+The default capture redaction list is `Authorization`, `Cookie`, `Set-Cookie`, `X-API-Key`, and FaultGate's internal shadow marker. Entries in `redactHeaders` are added to—not substituted for—these defaults.
 
-Bodies are replayed only when they fit within `maxBodyBytes`. An oversized or otherwise non-replayable body is forwarded exactly once; FaultGate never retries it with an empty body. Final responses remain streamed and are not buffered.
-
-## Circuit breakers, health, and rate limits
-
-Each upstream has its own circuit breaker. Connection errors, timeouts, and 5xx responses count as failures; 4xx responses do not. After the consecutive-failure threshold, the backend is excluded until `openDuration` elapses. Half-open probes are bounded to prevent a recovery thundering herd.
-
-Health and circuit state are separate. Health answers “can this backend respond?” from active probes; a circuit answers “should recent request failures temporarily stop traffic?” A backend must pass both gates before selection.
-
-The token bucket runs once per incoming request, before body buffering or upstream work. `burst` is its capacity and `requests / window` is its refill rate. Rejections return `429` with `Retry-After`.
-
-## Fault injection
-
-Fault injection is opt-in and prominently logged as active at startup. Rules can be restricted by method, path prefix, and one exact header match. A seed makes sequential decisions reproducible in tests. Injected latency respects request cancellation and route timeouts. Injected errors and connection-like `502` failures happen before backend selection, so they do not poison circuit-breaker statistics.
-
-Connection-like faults are represented as explicit proxy-level `502` responses with `X-FaultGate-Fault`; FaultGate does not corrupt HTTP frames or abruptly hijack sockets.
-
-## Shadow traffic
-
-The primary response is always authoritative. Sampled copies use a separate client, timeout, connection pool, and non-blocking concurrency slot. Saturated or oversized shadow work is dropped rather than delaying primary traffic. Shadow requests carry a random per-dispatcher marker and are never shadowed again by their origin, preventing self-recursion without trusting a client-supplied boolean header.
-
-Status, latency, selected headers, and bounded response hashes are compared asynchronously. A matching hash is byte-level evidence only, not semantic equivalence. Request credentials are forwarded to the explicitly configured shadow target, so that target must be trusted.
-
-## Capture and replay
-
-Captures are kept in a bounded in-memory ring and coalesced to a mode-`0600` JSON file by one background writer. `Authorization`, `Cookie`, `Set-Cookie`, and `X-API-Key` are redacted by default; configured names add to that list. Bodies exceeding the capture limit are marked incomplete rather than truncated deceptively.
-
-Replay requires a destination and explicit acknowledgement:
-
-```sh
-faultgate replay --to http://127.0.0.1:8080 --confirm examples/resilience-lab.yaml <request-id>
-```
-
-Redacted headers are omitted, hop-by-hop headers are stripped, redirects are not followed, and requests with incomplete bodies are refused. Replaying mutating methods can repeat side effects; `--confirm` is intentional, not ceremonial.
-
-## Request lifecycle
+## How a request flows
 
 ```text
-Route match ── no match ──► 404
-    │
-Rate limiter ── rejected ──► 429
-    │
-Request timeout context
-    │
-Fault injection ── injected error ──► configured status
-    │
+Client
+  │
+  ▼
+Route match ─────────────── no match ──► 404
+  │
+  ▼
+Token bucket ────────────── rejected ──► 429
+  │
+  ▼
+Request timeout + fault policy ────────► injected response
+  │
+  ▼
 Bounded body preparation
-    │
-Health + circuit gate ── none eligible ──► 503
-    │
+  ├────────► bounded asynchronous shadow copy ──► shadow target
+  │
+  ▼
+Health + circuit eligibility ── none ──► 503
+  │
+  ▼
 Load balancer + URL rewrite
-    │
-Bounded asynchronous shadow copy
-    │
-Attempt ── transport/5xx ──► bounded backoff + retry
-    │
-Stream authoritative response
+  │
+  ▼
+Attempt ── transport error / 5xx ──────► bounded backoff + retry
+  │
+  ▼
+Stream authoritative response ────────► capture bounded metadata
 ```
 
+Retries, shadowing, and capture share a bounded preparation step, but the authoritative response is never buffered. Client cancellation and route deadlines propagate through injected latency, retry backoff, backend requests, and response streaming.
+
+## Resilience behavior
+
+### Retries and timeouts
+
+`retry.attempts` is the maximum total attempt count, not the number of retries. Retries can select a different eligible backend and happen only for transport failures or `5xx` responses.
+
+By default, only `GET`, `HEAD`, and `OPTIONS` are retryable. `retryUnsafe: true` permits retries for mutating methods and should be enabled only when duplicate side effects are acceptable. Bodies are replayed only when fully read within `retry.maxBodyBytes`; otherwise the original stream is forwarded exactly once.
+
+The route timeout covers fault latency, body preparation, backend selection, retry backoff, upstream work, and response streaming. Connect and response-header timeouts remain independent transport controls.
+
+### Circuit breakers and health
+
+Each upstream owns an independent circuit breaker. Transport errors, timeouts, and `5xx` responses count as failures; `4xx` responses do not. Once the consecutive-failure threshold is reached, the upstream is excluded until `openDuration` passes. Half-open probes are explicitly bounded.
+
+Active health and circuit state are separate signals. An upstream must be healthy and circuit-eligible before the load balancer can select it. Intentional FaultGate failures happen before backend selection and therefore do not contaminate upstream circuit statistics.
+
+### Rate limiting
+
+Each configured route owns a token bucket. `burst` is its capacity and `requests / window` is its refill rate. A client request consumes at most one token even when retried. Rejections return `429 Too Many Requests` with `Retry-After: 1`.
+
+## Resilience testing
+
+### Fault injection
+
+Fault injection is opt-in and logged as `FAULT INJECTION ACTIVE` at startup. A rule can match methods, a segment-aware path prefix, and one exact header value. A non-zero seed makes the decision sequence reproducible, which is useful for tests.
+
+Injected latency respects cancellation and route deadlines. HTTP errors return the configured `4xx` or `5xx` status. Connection-like failures return an explicit `502` with `X-FaultGate-Fault`; FaultGate never emits malformed frames or abruptly hijacks the client socket.
+
+For a deliberate lab request using the included resilience configuration:
+
+```sh
+curl -i \
+  -H 'X-Fault-Test: enabled' \
+  http://127.0.0.1:8080/payments/chaos
+```
+
+### Shadow traffic
+
+The primary response is always authoritative. A sampled copy uses a separate HTTP client, timeout, pool, and non-blocking concurrency slot. Saturated queues and oversized or incomplete bodies are dropped instead of delaying primary traffic. Failures never alter the primary response.
+
+FaultGate compares the primary and shadow status, latency, selected headers, and SHA-256 response-body hash asynchronously. Response bodies are not retained for comparison. A random per-dispatcher marker prevents a shadow request from recursively shadowing itself.
+
+Shadow requests contain the original request headers—including credentials not removed by normal HTTP proxy rules. Configure only a trusted, authorized shadow destination.
+
+### Capture and replay
+
+Capture uses a bounded in-memory ring and one coalescing background writer. Snapshots are written through a temporary file and atomically renamed to a mode-`0600` JSON file. Bodies over the configured limit and headers over the internal bound are marked incomplete instead of being deceptively truncated.
+
+Each JSON record includes its replay ID, timestamp, method, path, query, redacted headers, optional body, selected upstream, response status, latency, retry count, and whether a fault was injected. Inspect the configured capture file to obtain an ID.
+
+Replay requires both an explicit destination and acknowledgement:
+
+```sh
+./bin/faultgate replay \
+  --to http://127.0.0.1:8080 \
+  --confirm \
+  examples/resilience-lab.yaml \
+  <request-id>
+```
+
+FaultGate refuses records with incomplete bodies or headers. It omits redacted values, removes hop-by-hop and internal headers, does not follow redirects, caps displayed response bodies at 1 MiB, and adds `X-FaultGate-Replay` to the outgoing request.
+
+> [!WARNING]
+> Replaying `POST`, `PUT`, `PATCH`, or `DELETE` can repeat side effects. `--confirm` acknowledges that risk; it does not make the destination safe.
+
 ## Development
+
+Run the complete local verification suite:
 
 ```sh
 make check
 ```
 
-This runs unit/integration tests, the race detector, `go vet`, and build validation. Tests use local `httptest` servers and need no internet after dependencies are downloaded.
+This runs unit and integration tests, the race detector, `go vet`, and build validation. Tests use local `httptest` servers and require no internet after modules are downloaded.
 
-The repository currently stops at Phase 3. The live dashboard, streaming observability UI, Prometheus exposition, performance hardening, fuzzing, and release packaging are later phases and are not represented as finished features.
+Useful individual targets:
+
+```sh
+make test
+make race
+make vet
+make build
+```
+
+The architecture and synchronization model are described in [`docs/architecture.md`](docs/architecture.md). Contributions are welcome; see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## Security
 
-FaultGate is a reverse proxy to statically configured HTTP(S) upstreams, not an unrestricted forward proxy. See [SECURITY.md](SECURITY.md).
+FaultGate is a reverse proxy for statically configured HTTP(S) upstreams, not an unrestricted forward proxy. Review [`SECURITY.md`](SECURITY.md) before enabling faults, shadow traffic, capture, or replay.
 
 ## License
 
-[MIT](LICENSE)
+FaultGate is available under the [MIT License](LICENSE).
