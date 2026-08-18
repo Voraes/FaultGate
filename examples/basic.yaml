@@ -7,6 +7,10 @@ transport:
   connectTimeout: 2s
   responseHeaderTimeout: 5s
 
+observability:
+  listen: 127.0.0.1:9090
+  eventCapacity: 1000
+
 routes:
   - name: payments
     match:

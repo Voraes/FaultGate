@@ -18,6 +18,8 @@ import (
 
 	"github.com/faultgate/faultgate/internal/capture"
 	"github.com/faultgate/faultgate/internal/config"
+	"github.com/faultgate/faultgate/internal/dashboard"
+	"github.com/faultgate/faultgate/internal/observe"
 	proxyserver "github.com/faultgate/faultgate/internal/proxy"
 	"github.com/faultgate/faultgate/internal/routing"
 )
@@ -195,20 +197,44 @@ func runProxy(path string, stdout, stderr io.Writer) int {
 	if cfg.Capture.Enabled {
 		logger.Warn("request capture active", "file", cfg.Capture.File, "capacity", cfg.Capture.Capacity)
 	}
+	events, err := observe.New(cfg.Observability.EventCapacity)
+	if err != nil {
+		fmt.Fprintf(stderr, "initialize observability: %v\n", err)
+		return 1
+	}
 	handler, err := proxyserver.NewHandler(router, logger, proxyserver.Options{
 		ConnectTimeout:        cfg.Transport.ConnectTimeout,
 		ResponseHeaderTimeout: cfg.Transport.ResponseHeaderTimeout,
 		Capture:               cfg.Capture,
+		Events:                events,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "initialize proxy: %v\n", err)
 		return 1
 	}
 	server := proxyserver.NewServer(cfg.Server.Listen, cfg.Server.ShutdownTimeout, handler, logger)
+	dashboardServer := dashboard.New(cfg.Observability, router, events, logger)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := server.Run(ctx); err != nil {
-		logger.Error("proxy stopped with an error", "error", err)
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type serviceResult struct {
+		name string
+		err  error
+	}
+	results := make(chan serviceResult, 2)
+	go func() { results <- serviceResult{name: "proxy", err: server.Run(runCtx)} }()
+	go func() { results <- serviceResult{name: "dashboard", err: dashboardServer.Run(runCtx)} }()
+	first := <-results
+	cancel()
+	second := <-results
+	events.Close()
+	if first.err != nil {
+		logger.Error(first.name+" stopped with an error", "error", first.err)
+		return 1
+	}
+	if second.err != nil {
+		logger.Error(second.name+" stopped with an error", "error", second.err)
 		return 1
 	}
 	return 0

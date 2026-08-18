@@ -86,3 +86,40 @@ func TestPhase3Defaults(t *testing.T) {
 		t.Fatalf("shadow=%+v", route.Shadow)
 	}
 }
+
+func TestObservabilityDefaults(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	data := "routes:\n- name: api\n  match: {pathPrefix: /}\n  upstreams: [{url: http://127.0.0.1:9000}]\n"
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Observability.Listen != "127.0.0.1:9090" || cfg.Observability.EventCapacity != 1000 {
+		t.Fatalf("observability defaults=%+v", cfg.Observability)
+	}
+}
+
+func TestObservabilityRejectsPublicListen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	data := "observability:\n  listen: 0.0.0.0:9090\nroutes:\n- name: api\n  match: {pathPrefix: /}\n  upstreams: [{url: http://127.0.0.1:9000}]\n"
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "loopback") {
+		t.Fatalf("expected loopback validation error, got %v", err)
+	}
+}
+
+func TestObservabilityRejectsProxyPortCollision(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	data := "server:\n  listen: :9090\nobservability:\n  listen: 127.0.0.1:9090\nroutes:\n- name: api\n  match: {pathPrefix: /}\n  upstreams: [{url: http://127.0.0.1:9000}]\n"
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "must differ") {
+		t.Fatalf("expected port collision error, got %v", err)
+	}
+}

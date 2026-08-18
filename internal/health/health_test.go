@@ -32,13 +32,22 @@ func TestHealthTransitionsAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := New(router.Routes(), time.Second, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	transitions := make(chan bool, 2)
+	m := New(router.Routes(), time.Second, slog.New(slog.NewTextHandler(io.Discard, nil)), func(route, upstream string, state bool) {
+		if route != "api" || upstream != "one" {
+			t.Errorf("unexpected health event %s/%s", route, upstream)
+		}
+		transitions <- state
+	})
 	m.Start(t.Context())
 	defer m.Close()
 	upstream := router.Routes()[0].Upstreams[0]
 	waitFor(t, func() bool { return !upstream.Healthy() })
 	healthy.Store(true)
 	waitFor(t, upstream.Healthy)
+	if first, second := <-transitions, <-transitions; first || !second {
+		t.Fatalf("health transitions=%v,%v", first, second)
+	}
 }
 
 func waitFor(t *testing.T, condition func() bool) {

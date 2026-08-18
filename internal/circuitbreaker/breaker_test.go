@@ -9,6 +9,8 @@ import (
 func TestTransitions(t *testing.T) {
 	now := time.Unix(0, 0)
 	b := newWithClock(2, time.Second, 1, func() time.Time { return now })
+	var transitions []string
+	b.SetObserver(func(from, to string) { transitions = append(transitions, from+">"+to) })
 	if !b.Allow() {
 		t.Fatal("closed breaker rejected request")
 	}
@@ -33,6 +35,9 @@ func TestTransitions(t *testing.T) {
 	b.Done(true)
 	if b.State() != "closed" {
 		t.Fatalf("state after probe = %s", b.State())
+	}
+	if got := len(transitions); got != 3 || transitions[0] != "closed>open" || transitions[1] != "open>half-open" || transitions[2] != "half-open>closed" {
+		t.Fatalf("transitions=%v", transitions)
 	}
 }
 

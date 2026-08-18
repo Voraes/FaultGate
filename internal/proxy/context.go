@@ -15,6 +15,7 @@ func routeFromContext(ctx context.Context) *routing.Route {
 }
 
 type requestState struct {
+	requestID        uint64
 	selectedUpstream string
 	retries          int
 	body             []byte

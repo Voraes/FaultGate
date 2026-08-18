@@ -56,6 +56,12 @@ func (u *Upstream) SetHealthy(healthy bool) { u.healthy.Store(healthy) }
 
 func (u *Upstream) SetGate(gate Gate) { u.gate = gate }
 
+func (u *Upstream) ObserveCircuit(observer func(from, to string)) {
+	if gate, ok := u.gate.(interface{ SetObserver(func(string, string)) }); ok {
+		gate.SetObserver(observer)
+	}
+}
+
 func (u *Upstream) Eligible() bool {
 	return u.Healthy() && (u.gate == nil || u.gate.Available())
 }

@@ -3,6 +3,10 @@ server:
   shutdownTimeout: 10s
   logLevel: info
 
+observability:
+  listen: 127.0.0.1:9090
+  eventCapacity: 1000
+
 capture:
   enabled: true
   file: .faultgate-captures.json

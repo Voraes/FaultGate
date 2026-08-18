@@ -16,5 +16,7 @@ Please report suspected vulnerabilities privately to the repository maintainers 
 - Shadow concurrency, request bodies, response hashing, headers, redirects, and time are bounded. Shadow-marked requests cannot recursively shadow themselves.
 - Captures use mode-`0600` atomic persistence and redact common credential headers by default.
 - Replay omits redacted and hop-by-hop headers, refuses incomplete bodies, does not follow redirects, and requires explicit confirmation.
+- The dashboard, JSON event feed, and Prometheus endpoint expose operational metadata and can bind only to a loopback address.
+- Request paths appear in the bounded local event stream but never in metric labels. Query strings and request headers are not emitted as observability events.
 
-Shadowing can forward credentials to its configured target, and replay can repeat side effects. Treat both destinations as trusted and inspect mutating captures before replay. The Phase 3 process exposes no remote fault-control or replay HTTP endpoint.
+Shadowing can forward credentials to its configured target, and replay can repeat side effects. Treat both destinations as trusted and inspect mutating captures before replay. Access the local dashboard directly or through an authenticated operator-managed tunnel; FaultGate exposes no remote fault-control or replay HTTP endpoint.

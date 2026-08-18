@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="description" content="FaultGate live resilience dashboard">
+  <title>FaultGate / Live</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="FaultGate dashboard">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span>FaultGate</span><b>/ LIVE</b>
+    </a>
+    <div class="connection"><span id="connection-dot" class="pulse"></span><span id="connection-label">CONNECTING</span></div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div>
+        <p class="eyebrow">RESILIENCE CONTROL PLANE</p>
+        <h1>Traffic, failures, and recovery.<br><span>Visible as they happen.</span></h1>
+      </div>
+      <div class="hero-meta">
+        <span>UPTIME <b id="uptime">—</b></span>
+        <span>UPDATED <b id="updated">—</b></span>
+      </div>
+    </section>
+
+    <section class="metrics" aria-label="Traffic overview">
+      <article class="metric primary"><span>REQUESTS / SEC</span><strong id="rps">0.00</strong><svg id="rps-chart" viewBox="0 0 160 34" role="img" aria-label="Recent request rate"></svg></article>
+      <article class="metric"><span>P50 LATENCY</span><strong id="p50">0 ms</strong></article>
+      <article class="metric"><span>P95 LATENCY</span><strong id="p95">0 ms</strong></article>
+      <article class="metric"><span>P99 LATENCY</span><strong id="p99">0 ms</strong></article>
+      <article class="metric"><span>ERROR RATE</span><strong id="error-rate">0%</strong></article>
+      <article class="metric"><span>ACTIVE</span><strong id="active">0</strong></article>
+      <article class="metric"><span>RETRIES</span><strong id="retries">0</strong></article>
+      <article class="metric"><span>RATE LIMITED</span><strong id="rate-limited">0</strong></article>
+    </section>
+
+    <div class="layout">
+      <section class="panel routes-panel">
+        <div class="panel-heading"><div><p class="eyebrow">ROUTING FABRIC</p><h2>Routes &amp; upstreams</h2></div><span id="request-total" class="counter">0 requests</span></div>
+        <div id="routes" class="route-list"><p class="empty">Waiting for route state…</p></div>
+      </section>
+
+      <section class="panel flow-panel">
+        <div class="panel-heading"><div><p class="eyebrow">EVENT STREAM</p><h2>Live request flow</h2></div><span class="live-chip"><i></i> LIVE</span></div>
+        <div id="flows" class="flow-list"><p class="empty">Requests will appear here.</p></div>
+      </section>
+    </div>
+
+    <div class="layout lower">
+      <section class="panel">
+        <div class="panel-heading"><div><p class="eyebrow">STATE MACHINE</p><h2>Circuit transitions</h2></div><span class="state-key">CLOSED → OPEN → HALF-OPEN</span></div>
+        <div id="circuits" class="event-list"><p class="empty">No recent transitions.</p></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-heading"><div><p class="eyebrow">MIRRORED TRAFFIC</p><h2>Shadow comparisons</h2></div><span id="shadow-total" class="counter">0 shadowed</span></div>
+        <div id="shadows" class="shadow-list"><p class="empty">No comparisons yet.</p></div>
+      </section>
+    </div>
+  </main>
+
+  <footer><span>FAULTGATE / LOCAL OBSERVABILITY</span><a href="/metrics">PROMETHEUS ↗</a></footer>
+  <script src="/app.js" defer></script>
+</body>
+</html>

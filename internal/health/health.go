@@ -25,6 +25,7 @@ type Manager struct {
 	client    *http.Client
 	transport *http.Transport
 	logger    *slog.Logger
+	observer  func(route, upstream string, healthy bool)
 
 	mu      sync.Mutex
 	cancel  context.CancelFunc
@@ -32,7 +33,7 @@ type Manager struct {
 	wg      sync.WaitGroup
 }
 
-func New(routes []*routing.Route, connectTimeout time.Duration, logger *slog.Logger) *Manager {
+func New(routes []*routing.Route, connectTimeout time.Duration, logger *slog.Logger, observers ...func(route, upstream string, healthy bool)) *Manager {
 	var targets []target
 	for _, route := range routes {
 		if !route.HealthCheck.Enabled {
@@ -48,10 +49,14 @@ func New(routes []*routing.Route, connectTimeout time.Duration, logger *slog.Log
 		ForceAttemptHTTP2: true, MaxIdleConns: 32, MaxIdleConnsPerHost: 2,
 		IdleConnTimeout: 30 * time.Second, TLSHandshakeTimeout: 5 * time.Second,
 	}
-	return &Manager{
+	manager := &Manager{
 		targets: targets, transport: transport, logger: logger,
 		client: &http.Client{Transport: transport, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }},
 	}
+	if len(observers) > 0 {
+		manager.observer = observers[0]
+	}
+	return manager
 }
 
 func (m *Manager) Start(parent context.Context) {
@@ -99,6 +104,9 @@ func (m *Manager) run(ctx context.Context, item target) {
 			if !item.upstream.Healthy() && healthySuccesses >= item.config.HealthyThreshold {
 				item.upstream.SetHealthy(true)
 				m.logger.Info("upstream recovered", "route", item.routeName, "upstream", item.upstream.Name)
+				if m.observer != nil {
+					m.observer(item.routeName, item.upstream.Name, true)
+				}
 			}
 		} else if ctx.Err() == nil {
 			healthySuccesses = 0
@@ -108,6 +116,9 @@ func (m *Manager) run(ctx context.Context, item target) {
 			if item.upstream.Healthy() && unhealthyFailures >= item.config.UnhealthyThreshold {
 				item.upstream.SetHealthy(false)
 				m.logger.Warn("upstream became unhealthy", "route", item.routeName, "upstream", item.upstream.Name)
+				if m.observer != nil {
+					m.observer(item.routeName, item.upstream.Name, false)
+				}
 			}
 		}
 		select {

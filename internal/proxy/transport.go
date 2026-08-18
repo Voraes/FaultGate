@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/faultgate/faultgate/internal/observe"
 	"github.com/faultgate/faultgate/internal/retry"
 )
 
@@ -18,6 +19,7 @@ const retryDrainLimit = 32 << 10
 type resilienceTransport struct {
 	base   http.RoundTripper
 	logger *slog.Logger
+	events *observe.Hub
 }
 
 func (t *resilienceTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -33,7 +35,9 @@ func (t *resilienceTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	var lastErr error
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		if attempt > 1 {
-			if err := retry.Sleep(req.Context(), route.Retry.Delay(attempt-1)); err != nil {
+			delay := route.Retry.Delay(attempt - 1)
+			t.publish(observe.Event{Type: observe.RetryAttempted, RequestID: state.requestID, Route: route.Name, Method: req.Method, Path: req.URL.Path, Attempt: attempt, DurationMS: milliseconds(delay), Detail: "backoff"})
+			if err := retry.Sleep(req.Context(), delay); err != nil {
 				return nil, err
 			}
 			route.RecordRetry()
@@ -41,9 +45,12 @@ func (t *resilienceTransport) RoundTrip(req *http.Request) (*http.Response, erro
 		}
 		upstream, err := route.Balancer.Pick()
 		if err != nil {
+			t.publish(observe.Event{Type: observe.EligibilityChecked, RequestID: state.requestID, Route: route.Name, Method: req.Method, Path: req.URL.Path, Attempt: attempt, Status: http.StatusServiceUnavailable, Detail: "no_eligible_upstream"})
 			return nil, err
 		}
+		t.publish(observe.Event{Type: observe.EligibilityChecked, RequestID: state.requestID, Route: route.Name, Method: req.Method, Path: req.URL.Path, Attempt: attempt, Detail: "eligible"})
 		state.selectedUpstream = upstream.Name
+		t.publish(observe.Event{Type: observe.BackendSelected, RequestID: state.requestID, Route: route.Name, Method: req.Method, Path: req.URL.Path, Upstream: upstream.Name, Attempt: attempt})
 		attemptReq, err := requestForAttempt(req, upstream.URL, attempt)
 		if err != nil {
 			upstream.Release(false, 0)
@@ -52,14 +59,25 @@ func (t *resilienceTransport) RoundTrip(req *http.Request) (*http.Response, erro
 		started := time.Now()
 		resp, err := t.base.RoundTrip(attemptReq)
 		if err != nil {
-			upstream.Release(false, time.Since(started))
+			latency := time.Since(started)
+			upstream.Release(false, latency)
+			t.publish(observe.Event{Type: observe.AttemptCompleted, RequestID: state.requestID, Route: route.Name, Method: req.Method, Path: req.URL.Path, Upstream: upstream.Name, Attempt: attempt, DurationMS: milliseconds(latency), Detail: "transport_error"})
 			lastErr = err
 			if attempt < maxAttempts && req.Context().Err() == nil {
 				continue
 			}
 			return nil, err
 		}
-		resp.Body = &trackedBody{ReadCloser: resp.Body, finish: func(success bool) { upstream.Release(success, time.Since(started)) }, success: resp.StatusCode < 500}
+		status := resp.StatusCode
+		resp.Body = &trackedBody{ReadCloser: resp.Body, finish: func(success bool) {
+			latency := time.Since(started)
+			upstream.Release(success, latency)
+			detail := ""
+			if !success && status < 500 {
+				detail = "response_stream_error"
+			}
+			t.publish(observe.Event{Type: observe.AttemptCompleted, RequestID: state.requestID, Route: route.Name, Method: req.Method, Path: req.URL.Path, Upstream: upstream.Name, Attempt: attempt, Status: status, DurationMS: milliseconds(latency), Detail: detail})
+		}, success: resp.StatusCode < 500}
 		if resp.StatusCode < 500 || attempt == maxAttempts {
 			return resp, nil
 		}
@@ -68,6 +86,12 @@ func (t *resilienceTransport) RoundTrip(req *http.Request) (*http.Response, erro
 		t.logger.Debug("retrying upstream response", "route", route.Name, "upstream", upstream.Name, "status", resp.StatusCode, "attempt", attempt)
 	}
 	return nil, lastErr
+}
+
+func (t *resilienceTransport) publish(event observe.Event) {
+	if t.events != nil {
+		t.events.Publish(event)
+	}
 }
 
 func requestForAttempt(original *http.Request, targetURL *url.URL, attempt int) (*http.Request, error) {

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/faultgate/faultgate/internal/config"
+	"github.com/faultgate/faultgate/internal/observe"
 	"github.com/faultgate/faultgate/internal/routing"
 )
 
@@ -558,5 +559,52 @@ func TestCaptureRedactsAndRecordsOutcome(t *testing.T) {
 	}
 	if router.Routes()[0].Stats().Requests != 1 {
 		t.Fatal("request metrics missing")
+	}
+}
+
+func TestPublishesBoundedRequestAndRetryEvents(t *testing.T) {
+	var calls atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			http.Error(w, "retry", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer upstream.Close()
+	hub, err := observe.New(100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc := config.Route{
+		Name: "observed", Match: config.Match{PathPrefix: "/"},
+		Upstreams:     []config.Upstream{{Name: "one", URL: upstream.URL, Weight: 1}},
+		LoadBalancing: config.LoadBalancing{Strategy: "round-robin"},
+		Retry:         config.Retry{Attempts: 2, Backoff: "fixed", InitialDelay: time.Millisecond, MaxDelay: time.Millisecond, MaxBodyBytes: 1024},
+	}
+	h, _ := newPolicyHandler(t, rc, Options{ConnectTimeout: time.Second, ResponseHeaderTimeout: time.Second, Events: hub})
+	server := httptest.NewServer(h)
+	defer server.Close()
+	response, err := http.Get(server.URL + "/orders")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	var types []string
+	var requestID uint64
+	for _, event := range hub.Events(0) {
+		types = append(types, event.Type)
+		if event.RequestID != 0 {
+			if requestID != 0 && requestID != event.RequestID {
+				t.Fatalf("events used different request IDs: %d and %d", requestID, event.RequestID)
+			}
+			requestID = event.RequestID
+		}
+	}
+	joined := strings.Join(types, ",")
+	for _, required := range []string{observe.RequestStarted, observe.EligibilityChecked, observe.BackendSelected, observe.AttemptCompleted, observe.RetryAttempted, observe.RequestCompleted} {
+		if !strings.Contains(joined, required) {
+			t.Fatalf("missing %s in events %v", required, types)
+		}
 	}
 }

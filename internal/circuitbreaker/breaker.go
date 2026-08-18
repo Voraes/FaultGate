@@ -36,6 +36,7 @@ type Breaker struct {
 	openedAt          time.Time
 	halfOpenActive    int
 	halfOpenSuccesses int
+	observer          func(from, to string)
 }
 
 func New(failureThreshold int, openDuration time.Duration, halfOpenLimit int) *Breaker {
@@ -94,11 +95,17 @@ func (b *Breaker) Done(success bool) {
 		}
 		b.halfOpenSuccesses++
 		if b.halfOpenActive == 0 {
-			b.state = Closed
+			b.transition(Closed)
 			b.failures = 0
 			b.halfOpenSuccesses = 0
 		}
 	}
+}
+
+func (b *Breaker) SetObserver(observer func(from, to string)) {
+	b.mu.Lock()
+	b.observer = observer
+	b.mu.Unlock()
 }
 
 func (b *Breaker) State() string {
@@ -110,15 +117,26 @@ func (b *Breaker) State() string {
 
 func (b *Breaker) advance() {
 	if b.state == Open && b.now().Sub(b.openedAt) >= b.openDuration {
-		b.state = HalfOpen
+		b.transition(HalfOpen)
 		b.halfOpenActive = 0
 		b.halfOpenSuccesses = 0
 	}
 }
 
 func (b *Breaker) open() {
-	b.state = Open
+	b.transition(Open)
 	b.openedAt = b.now()
 	b.halfOpenActive = 0
 	b.halfOpenSuccesses = 0
+}
+
+func (b *Breaker) transition(next State) {
+	if b.state == next {
+		return
+	}
+	previous := b.state
+	b.state = next
+	if b.observer != nil {
+		b.observer(previous.String(), next.String())
+	}
 }

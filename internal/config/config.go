@@ -27,10 +27,11 @@ const (
 )
 
 type Config struct {
-	Server    Server    `yaml:"server"`
-	Transport Transport `yaml:"transport"`
-	Capture   Capture   `yaml:"capture"`
-	Routes    []Route   `yaml:"routes"`
+	Server        Server        `yaml:"server"`
+	Transport     Transport     `yaml:"transport"`
+	Observability Observability `yaml:"observability"`
+	Capture       Capture       `yaml:"capture"`
+	Routes        []Route       `yaml:"routes"`
 }
 
 type Server struct {
@@ -61,6 +62,11 @@ type Capture struct {
 	Capacity      int      `yaml:"capacity"`
 	MaxBodyBytes  int64    `yaml:"maxBodyBytes"`
 	RedactHeaders []string `yaml:"redactHeaders"`
+}
+
+type Observability struct {
+	Listen        string `yaml:"listen"`
+	EventCapacity int    `yaml:"eventCapacity"`
 }
 
 type Fault struct {
@@ -225,6 +231,12 @@ func (c *Config) defaults() {
 	}
 	c.Transport.ConnectTimeout, _ = time.ParseDuration(c.Transport.RawConnect)
 	c.Transport.ResponseHeaderTimeout, _ = time.ParseDuration(c.Transport.RawResponseHeader)
+	if c.Observability.Listen == "" {
+		c.Observability.Listen = "127.0.0.1:9090"
+	}
+	if c.Observability.EventCapacity == 0 {
+		c.Observability.EventCapacity = 1000
+	}
 	if c.Capture.Enabled {
 		if c.Capture.File == "" {
 			c.Capture.File = ".faultgate-captures.json"
@@ -360,6 +372,7 @@ func (c *Config) defaults() {
 
 func (c *Config) Validate() error {
 	var errs []error
+	var proxyPort string
 	if c.Server.RawShutdown != "" {
 		d, err := time.ParseDuration(c.Server.RawShutdown)
 		if err != nil || d <= 0 {
@@ -372,6 +385,8 @@ func (c *Config) Validate() error {
 		errs = append(errs, fmt.Errorf("server: invalid listen address %q: %v", c.Server.Listen, err))
 	} else if number, err := strconv.Atoi(port); err != nil || number < 1 || number > 65535 {
 		errs = append(errs, fmt.Errorf("server: listen port must be a number from 1 to 65535"))
+	} else {
+		proxyPort = port
 	}
 	switch c.Server.LogLevel {
 	case "debug", "info", "warn", "error":
@@ -387,6 +402,23 @@ func (c *Config) Validate() error {
 	}
 	validateDuration("transport: connectTimeout", c.Transport.RawConnect, false)
 	validateDuration("transport: responseHeaderTimeout", c.Transport.RawResponseHeader, true)
+	if host, port, err := net.SplitHostPort(c.Observability.Listen); err != nil {
+		errs = append(errs, fmt.Errorf("observability: invalid listen address %q: %v", c.Observability.Listen, err))
+	} else {
+		address := net.ParseIP(host)
+		if host != "localhost" && (address == nil || !address.IsLoopback()) {
+			errs = append(errs, errors.New("observability: listen must use a loopback address or localhost"))
+		}
+		if number, parseErr := strconv.Atoi(port); parseErr != nil || number < 1 || number > 65535 {
+			errs = append(errs, errors.New("observability: listen port must be a number from 1 to 65535"))
+		}
+		if proxyPort != "" && port == proxyPort {
+			errs = append(errs, errors.New("observability: listen port must differ from server.listen port"))
+		}
+	}
+	if c.Observability.EventCapacity < 100 || c.Observability.EventCapacity > 10_000 {
+		errs = append(errs, errors.New("observability: eventCapacity must be between 100 and 10000"))
+	}
 	if c.Capture.Enabled {
 		if c.Capture.File == "" {
 			errs = append(errs, errors.New("capture: file is required"))

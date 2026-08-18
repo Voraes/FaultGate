@@ -35,6 +35,7 @@ type Request struct {
 	Header                          http.Header
 	Body                            []byte
 	BodyComplete                    bool
+	RequestID                       uint64
 }
 
 type Primary struct {
@@ -45,6 +46,7 @@ type Primary struct {
 }
 
 type Result struct {
+	RequestID      uint64          `json:"requestId,omitempty"`
 	Timestamp      time.Time       `json:"timestamp"`
 	PrimaryStatus  int             `json:"primaryStatus"`
 	ShadowStatus   int             `json:"shadowStatus"`
@@ -83,6 +85,7 @@ type Dispatcher struct {
 	resultsMu      sync.Mutex
 	results        []Result
 	resultCapacity int
+	observer       func(Result)
 }
 
 func New(cfg config.Shadow) (*Dispatcher, error) {
@@ -174,7 +177,7 @@ func (d *Dispatcher) run(lifecycle context.Context, request Request, primary <-c
 	shadow := d.send(lifecycle, request)
 	select {
 	case observed := <-primary:
-		d.record(compare(observed, shadow, d.config.CompareHeaders))
+		d.record(compare(request.RequestID, observed, shadow, d.config.CompareHeaders))
 	case <-lifecycle.Done():
 	}
 }
@@ -215,8 +218,8 @@ func (d *Dispatcher) send(lifecycle context.Context, request Request) shadowResp
 	return result
 }
 
-func compare(primary Primary, shadow shadowResponse, headers []string) Result {
-	result := Result{Timestamp: time.Now().UTC(), PrimaryStatus: primary.Status, ShadowStatus: shadow.status, PrimaryLatency: primary.Latency, ShadowLatency: shadow.latency, StatusMatch: shadow.err == nil && primary.Status == shadow.status, HeaderMatches: make(map[string]bool, len(headers))}
+func compare(requestID uint64, primary Primary, shadow shadowResponse, headers []string) Result {
+	result := Result{RequestID: requestID, Timestamp: time.Now().UTC(), PrimaryStatus: primary.Status, ShadowStatus: shadow.status, PrimaryLatency: primary.Latency, ShadowLatency: shadow.latency, StatusMatch: shadow.err == nil && primary.Status == shadow.status, HeaderMatches: make(map[string]bool, len(headers))}
 	if shadow.err != nil {
 		result.Error = shadow.err.Error()
 	}
@@ -232,13 +235,17 @@ func compare(primary Primary, shadow shadowResponse, headers []string) Result {
 
 func (d *Dispatcher) record(result Result) {
 	d.resultsMu.Lock()
-	defer d.resultsMu.Unlock()
 	if len(d.results) == d.resultCapacity {
 		copy(d.results, d.results[1:])
 		d.results[len(d.results)-1] = result
-		return
+	} else {
+		d.results = append(d.results, result)
 	}
-	d.results = append(d.results, result)
+	observer := d.observer
+	d.resultsMu.Unlock()
+	if observer != nil {
+		observer(result)
+	}
 }
 
 func (d *Dispatcher) Results() []Result {
@@ -250,6 +257,12 @@ func (d *Dispatcher) Results() []Result {
 func (d *Dispatcher) Dropped() uint64 { return d.dropped.Load() }
 
 func (d *Dispatcher) MaxBodyBytes() int64 { return d.config.MaxBodyBytes }
+
+func (d *Dispatcher) SetObserver(observer func(Result)) {
+	d.resultsMu.Lock()
+	d.observer = observer
+	d.resultsMu.Unlock()
+}
 
 func (d *Dispatcher) Marker() string { return d.marker }
 

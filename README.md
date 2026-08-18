@@ -25,8 +25,9 @@ FaultGate is a programmable HTTP resilience proxy for controlled development and
 | Fault injection | Seedable latency, HTTP errors, and safe connection-like failures scoped by method, path, or header |
 | Shadow traffic | Percentage sampling with isolated timeouts, connection pools, concurrency, and body limits |
 | Capture and replay | Bounded persistent captures, default secret redaction, and confirmation-gated CLI replay |
+| Live observability | Embedded dashboard, bounded event streaming, request flows, and Prometheus metrics |
 
-FaultGate currently implements project phases 1–3. A dashboard, external metrics endpoint, performance hardening, fuzzing, and release packaging are planned but are not presented here as finished features.
+FaultGate currently implements project phases 1–4. Performance hardening, fuzzing, and release packaging belong to the final phase and are not presented here as finished features.
 
 ## Quick start
 
@@ -54,6 +55,8 @@ In a fourth terminal, validate and start FaultGate:
 ./bin/faultgate validate examples/basic.yaml
 ./bin/faultgate run examples/basic.yaml
 ```
+
+Open the live dashboard at [http://127.0.0.1:9090](http://127.0.0.1:9090). Prometheus-format metrics are available at [http://127.0.0.1:9090/metrics](http://127.0.0.1:9090/metrics).
 
 Send several requests to see weighted routing in action:
 
@@ -90,6 +93,10 @@ server:
 transport:
   connectTimeout: 2s
   responseHeaderTimeout: 5s
+
+observability:
+  listen: 127.0.0.1:9090
+  eventCapacity: 1000
 
 capture:
   enabled: true
@@ -180,6 +187,8 @@ Routes are evaluated in order; the first match wins. Prefixes are segment-aware,
 | `shadow.maxBodyBytes` | `1048576` | Maximum 16 MiB |
 | `capture.capacity` | `1000` | Maximum `10000`, subject to aggregate memory limits |
 | `capture.maxBodyBytes` | `65536` | Maximum 1 MiB per record |
+| `observability.listen` | `127.0.0.1:9090` | Must use loopback; cannot be configured as a public listener |
+| `observability.eventCapacity` | `1000` | Between `100` and `10000`; oldest events are overwritten |
 
 The default capture redaction list is `Authorization`, `Cookie`, `Set-Cookie`, `X-API-Key`, and FaultGate's internal shadow marker. Entries in `redactHeaders` are added to—not substituted for—these defaults.
 
@@ -215,6 +224,28 @@ Stream authoritative response ────────► capture bounded metada
 ```
 
 Retries, shadowing, and capture share a bounded preparation step, but the authoritative response is never buffered. Client cancellation and route deadlines propagate through injected latency, retry backoff, backend requests, and response streaming.
+
+## Live dashboard and metrics
+
+The dashboard is compiled into the Go binary and requires no Node.js process or external service at runtime. It provides:
+
+- Requests/sec, active requests, P50/P95/P99 latency, error rate, retries, and rate-limit totals.
+- Per-route and per-upstream health, circuit state, active work, request distribution, and recent P95 latency.
+- Bounded live request flows showing backend selection, attempts, retry backoff, injected faults, shadow work, and completion.
+- Recent circuit transitions and primary-versus-shadow comparisons. Body hashes indicate byte equality only—not semantic equivalence.
+
+Updates use Server-Sent Events because the browser only consumes state. Slow clients drop intermediate notifications and refresh from the authoritative snapshot; they never block proxy traffic. Recent events, subscribers, and latency samples are bounded.
+
+The administrative listener accepts only loopback addresses. Its endpoints are:
+
+| Endpoint | Purpose |
+| --- | --- |
+| `/` | Embedded live dashboard |
+| `/api/snapshot` | Current bounded JSON snapshot |
+| `/api/events` | Server-Sent Events update stream |
+| `/metrics` | Prometheus text exposition |
+
+Prometheus labels contain only configured route, upstream, and circuit-state values. Request IDs, paths, headers, and other high-cardinality values are never metric labels.
 
 ## Resilience behavior
 

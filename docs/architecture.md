@@ -1,6 +1,6 @@
 # Architecture
 
-FaultGate's Phase 3 request path is explicit:
+FaultGate's Phase 4 request path is explicit:
 
 ```text
 Client ──► HTTP Server ──► Route Match ──► Token Bucket ──► Timeout Context ──► Fault Engine
@@ -16,6 +16,10 @@ Client ──► HTTP Server ──► Route Match ──► Token Bucket ──
                                    Backend A / B / C
                                              │
                       bounded capture ◄──────┴──────► bounded shadow worker
+                                             │
+                                      observation events
+                                             │
+                         bounded ring ──► JSON / SSE / Prometheus / dashboard
 ```
 
 Configuration is parsed strictly and validated before sockets are opened. The routing layer owns immutable policies, balancers own selection state, and upstreams own atomic health/activity/metric state plus an independent circuit gate.
@@ -30,6 +34,10 @@ Request bodies are copied only when a retry is possible and only to the configur
 
 Metrics contain no arbitrary paths, IDs, or headers. Health targets own ticker goroutines. Shadow work uses a non-blocking semaphore, so its goroutine count cannot exceed the configured concurrency. Capture persistence owns one coalescing writer regardless of request volume. All workers join during shutdown.
 
+The observability hub receives immutable facts after pipeline decisions. It stores a bounded recent-event ring, fixed temporal rate buckets, and a capped set of non-blocking SSE subscribers. Dashboard state is rebuilt from authoritative atomic route/upstream snapshots plus bounded latency samples. Observability is never consulted by routing, retries, health, circuits, faults, or shadow decisions.
+
+The administrative server binds only to a validated loopback address. Static HTML, CSS, and JavaScript are embedded into the Go binary; runtime use does not require Node.js. Security headers prohibit third-party scripts, framing, referrers, and cross-origin connections.
+
 Capture adds metadata synchronously to a bounded ring, while disk persistence occurs off-path. The writer snapshots the ring into a temporary mode-`0600` file and atomically renames it. Replay is a separate CLI path requiring explicit confirmation and a user-selected HTTP(S) destination.
 
 ## Synchronization
@@ -42,5 +50,6 @@ Capture adds metadata synchronously to a bounded ring, while disk persistence oc
 - Token buckets refill lazily under a mutex and create no timers or goroutines.
 - Seeded fault RNG state is mutex-protected; probability boundaries avoid unnecessary draws.
 - Shadow comparisons and capture records use bounded rings and drop/coalesce backpressure rather than blocking proxy traffic.
+- Live events use a bounded ring; rates use fixed second buckets; slow SSE subscribers drop notifications and resynchronize from snapshots.
 
 Every upstream must be both actively healthy and circuit-eligible. When no upstream passes both gates, the request receives `503`.

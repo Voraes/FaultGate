@@ -20,6 +20,7 @@ import (
 	"github.com/faultgate/faultgate/internal/capture"
 	"github.com/faultgate/faultgate/internal/config"
 	"github.com/faultgate/faultgate/internal/health"
+	"github.com/faultgate/faultgate/internal/observe"
 	"github.com/faultgate/faultgate/internal/routing"
 	"github.com/faultgate/faultgate/internal/shadow"
 )
@@ -35,6 +36,7 @@ type Options struct {
 	ConnectTimeout        time.Duration
 	ResponseHeaderTimeout time.Duration
 	Capture               config.Capture
+	Events                *observe.Hub
 }
 
 type Handler struct {
@@ -43,6 +45,7 @@ type Handler struct {
 	transport *http.Transport
 	health    *health.Manager
 	capture   *capture.Store
+	events    *observe.Hub
 	proxy     *httputil.ReverseProxy
 }
 
@@ -59,8 +62,22 @@ func NewHandler(router *routing.Router, logger *slog.Logger, configured ...Optio
 		ExpectContinueTimeout: time.Second, ResponseHeaderTimeout: options.ResponseHeaderTimeout,
 		MaxResponseHeaderBytes: 1 << 20,
 	}
-	h := &Handler{router: router, logger: logger, transport: transport}
-	h.health = health.New(router.Routes(), options.ConnectTimeout, logger)
+	h := &Handler{router: router, logger: logger, transport: transport, events: options.Events}
+	h.health = health.New(router.Routes(), options.ConnectTimeout, logger, h.observeHealth)
+	if h.events != nil {
+		for _, route := range router.Routes() {
+			for _, upstream := range route.Upstreams {
+				routeName, upstreamName := route.Name, upstream.Name
+				upstream.ObserveCircuit(func(from, to string) {
+					h.events.Publish(observe.Event{Type: observe.CircuitChanged, Route: routeName, Upstream: upstreamName, From: from, To: to})
+				})
+			}
+			if route.Shadow != nil {
+				routeName := route.Name
+				route.Shadow.SetObserver(func(result shadow.Result) { h.observeShadow(routeName, result) })
+			}
+		}
+	}
 	if options.Capture.Enabled {
 		store, err := capture.New(options.Capture, logger)
 		if err != nil {
@@ -69,7 +86,7 @@ func NewHandler(router *routing.Router, logger *slog.Logger, configured ...Optio
 		h.capture = store
 	}
 	h.proxy = &httputil.ReverseProxy{
-		Transport: &resilienceTransport{base: transport, logger: logger},
+		Transport: &resilienceTransport{base: transport, logger: logger, events: options.Events},
 		Rewrite:   h.rewrite, ErrorHandler: h.proxyError, FlushInterval: 100 * time.Millisecond,
 		ErrorLog: log.New(slogWriter{logger: logger}, "", 0),
 	}
@@ -114,14 +131,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	recorder := newStatusRecorder(w)
 	bodyPresent := req.Body != nil && req.Body != http.NoBody
 	state := &requestState{bodyComplete: !bodyPresent, bodyPresent: bodyPresent, retryableBody: !bodyPresent}
+	if h.events != nil {
+		state.requestID = h.events.NewRequestID()
+		h.events.Publish(observe.Event{Type: observe.RequestStarted, RequestID: state.requestID, Route: route.Name, Method: req.Method, Path: req.URL.Path})
+	}
 	defer h.finishRequest(route, recorder, req, state, started)
 
-	if route.Limiter != nil && !route.Limiter.Allow() {
-		route.RecordRateLimited()
-		state.policyRejected = true
-		recorder.Header().Set("Retry-After", "1")
-		http.Error(recorder, "rate limit exceeded", http.StatusTooManyRequests)
-		return
+	if route.Limiter != nil {
+		if !route.Limiter.Allow() {
+			route.RecordRateLimited()
+			state.policyRejected = true
+			h.publish(observe.Event{Type: observe.RequestRateLimited, RequestID: state.requestID, Route: route.Name, Method: req.Method, Path: req.URL.Path, Status: http.StatusTooManyRequests})
+			recorder.Header().Set("Retry-After", "1")
+			http.Error(recorder, "rate limit exceeded", http.StatusTooManyRequests)
+			return
+		}
+		h.publish(observe.Event{Type: observe.RateLimitPassed, RequestID: state.requestID, Route: route.Name, Method: req.Method, Path: req.URL.Path})
 	}
 
 	ctx := req.Context()
@@ -139,6 +164,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		if outcome.Latency > 0 {
 			route.RecordFault()
 			state.faultInjected = true
+			h.publish(observe.Event{Type: observe.FaultInjected, RequestID: state.requestID, Route: route.Name, Method: req.Method, Path: req.URL.Path, DurationMS: milliseconds(outcome.Latency), Detail: "latency"})
 			recorder.Header().Add("X-FaultGate-Fault", "injected-latency")
 			if err := route.Fault.Wait(req.Context(), outcome.Latency); err != nil {
 				if errors.Is(err, context.DeadlineExceeded) {
@@ -153,6 +179,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			route.RecordFault()
 			state.faultInjected = true
 			state.policyRejected = true
+			h.publish(observe.Event{Type: observe.FaultInjected, RequestID: state.requestID, Route: route.Name, Method: req.Method, Path: req.URL.Path, Status: outcome.Status, Detail: "http_error"})
 			recorder.Header().Add("X-FaultGate-Fault", "injected-error")
 			http.Error(recorder, http.StatusText(outcome.Status), outcome.Status)
 			return
@@ -161,6 +188,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			route.RecordFault()
 			state.faultInjected = true
 			state.policyRejected = true
+			h.publish(observe.Event{Type: observe.FaultInjected, RequestID: state.requestID, Route: route.Name, Method: req.Method, Path: req.URL.Path, Status: http.StatusBadGateway, Detail: "connection_failure"})
 			recorder.Header().Add("X-FaultGate-Fault", "injected-connection-failure")
 			http.Error(recorder, "simulated upstream connection failure", http.StatusBadGateway)
 			return
@@ -182,10 +210,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if route.Shadow != nil && !route.Shadow.IsShadow(req.Header.Get("X-FaultGate-Shadow")) {
 		shadowPrimary, _ = route.Shadow.Dispatch(shadow.Request{
 			Method: req.Method, Path: route.RewritePath(req.URL.Path), RawPath: route.RewriteRawPath(req.URL.RawPath), RawQuery: req.URL.RawQuery,
-			Header: req.Header, Body: state.body, BodyComplete: !state.bodyPresent || state.bodyComplete,
+			Header: req.Header, Body: state.body, BodyComplete: !state.bodyPresent || state.bodyComplete, RequestID: state.requestID,
 		})
 		if shadowPrimary != nil {
 			route.RecordShadow()
+			h.publish(observe.Event{Type: observe.ShadowStarted, RequestID: state.requestID, Route: route.Name, Method: req.Method, Path: req.URL.Path})
 		}
 	}
 
@@ -216,6 +245,7 @@ func (h *Handler) finishRequest(route *routing.Route, recorder *statusRecorder, 
 	if !success {
 		h.logger.Debug("request failed", "route", route.Name, "status", recorder.status, "latency", latency)
 	}
+	h.publish(observe.Event{Type: observe.RequestCompleted, RequestID: state.requestID, Route: route.Name, Method: req.Method, Path: req.URL.Path, Upstream: state.selectedUpstream, Status: recorder.status, Attempt: state.retries + 1, DurationMS: milliseconds(latency)})
 	if h.capture == nil {
 		return
 	}
@@ -230,6 +260,36 @@ func (h *Handler) finishRequest(route *routing.Route, recorder *statusRecorder, 
 		return
 	}
 	h.logger.Debug("request captured", "route", route.Name, "captureID", id)
+}
+
+func (h *Handler) publish(event observe.Event) {
+	if h.events != nil {
+		h.events.Publish(event)
+	}
+}
+
+func (h *Handler) observeHealth(route, upstream string, healthy bool) {
+	state := "unhealthy"
+	if healthy {
+		state = "healthy"
+	}
+	h.publish(observe.Event{Type: observe.HealthChanged, Route: route, Upstream: upstream, To: state})
+}
+
+func (h *Handler) observeShadow(route string, result shadow.Result) {
+	headersMatched := true
+	for _, matched := range result.HeaderMatches {
+		headersMatched = headersMatched && matched
+	}
+	h.publish(observe.Event{Type: observe.ShadowCompared, RequestID: result.RequestID, Route: route, Shadow: &observe.ShadowComparison{
+		PrimaryStatus: result.PrimaryStatus, ShadowStatus: result.ShadowStatus,
+		PrimaryMS: milliseconds(result.PrimaryLatency), ShadowMS: milliseconds(result.ShadowLatency),
+		StatusMatch: result.StatusMatch, BodyHashMatch: result.BodyHashMatch, HeadersMatched: headersMatched, Error: result.Error,
+	}})
+}
+
+func milliseconds(duration time.Duration) float64 {
+	return float64(duration) / float64(time.Millisecond)
 }
 
 func (h *Handler) rewrite(pr *httputil.ProxyRequest) {
