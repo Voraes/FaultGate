@@ -31,6 +31,7 @@ type Summary struct {
 	RateLimited       uint64  `json:"rateLimited"`
 	FaultInjections   uint64  `json:"faultInjections"`
 	ShadowRequests    uint64  `json:"shadowRequests"`
+	DroppedEvents     uint64  `json:"droppedEvents"`
 }
 
 type RouteView struct {
@@ -87,6 +88,7 @@ func BuildSnapshot(router *routing.Router, hub *observe.Hub) Snapshot {
 	snapshot.Summary.P50MS = percentile(latencies, 0.50)
 	snapshot.Summary.P95MS = percentile(latencies, 0.95)
 	snapshot.Summary.P99MS = percentile(latencies, 0.99)
+	snapshot.Summary.DroppedEvents = hub.Dropped()
 	if rates.Completed > 0 {
 		snapshot.Summary.ErrorRate = float64(rates.Errors) / float64(rates.Completed)
 	}

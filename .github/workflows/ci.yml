@@ -10,6 +10,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -20,3 +21,13 @@ jobs:
       - run: go test -race ./...
       - run: go vet ./...
       - run: go build ./...
+      - name: Fuzz smoke — configuration
+        run: go test ./internal/config -run='^$' -fuzz=FuzzParseConfiguration -fuzztime=2s
+      - name: Fuzz smoke — routing
+        run: go test ./internal/routing -run='^$' -fuzz=FuzzPathPrefixMatching -fuzztime=2s
+      - name: Fuzz smoke — route rewrite
+        run: go test ./internal/routing -run='^$' -fuzz=FuzzRouteMatchAndRewrite -fuzztime=2s
+      - name: Fuzz smoke — headers
+        run: go test ./internal/shadow -run='^$' -fuzz=FuzzRemoveHopHeaders -fuzztime=2s
+      - name: Fuzz smoke — capture serialization
+        run: go test ./internal/capture -run='^$' -fuzz=FuzzRecordSerialization -fuzztime=2s

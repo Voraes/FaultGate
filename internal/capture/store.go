@@ -206,6 +206,13 @@ func (s *Store) persistLogged(stage string) {
 }
 
 func (s *Store) load() error {
+	info, statErr := os.Lstat(s.path)
+	if statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("capture store must not be a symbolic link")
+	}
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return fmt.Errorf("inspect capture store: %w", statErr)
+	}
 	file, err := os.Open(s.path)
 	if errors.Is(err, os.ErrNotExist) {
 		directory := filepath.Dir(s.path)
@@ -259,13 +266,36 @@ func (s *Store) persist() error {
 	if len(data) > maxStoreFileBytes {
 		return fmt.Errorf("serialized capture store exceeds %d bytes", maxStoreFileBytes)
 	}
-	temporary := s.path + ".tmp"
-	if err := os.WriteFile(temporary, data, 0o600); err != nil {
+	temporary, err := os.CreateTemp(filepath.Dir(s.path), "."+filepath.Base(s.path)+".tmp-*")
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(temporary, s.path); err != nil {
+	temporaryName := temporary.Name()
+	removeTemporary := true
+	defer func() {
+		if removeTemporary {
+			_ = os.Remove(temporaryName)
+		}
+	}()
+	if err := temporary.Chmod(0o600); err != nil {
+		temporary.Close()
 		return err
 	}
+	if _, err := temporary.Write(data); err != nil {
+		temporary.Close()
+		return err
+	}
+	if err := temporary.Sync(); err != nil {
+		temporary.Close()
+		return err
+	}
+	if err := temporary.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(temporaryName, s.path); err != nil {
+		return err
+	}
+	removeTemporary = false
 	return nil
 }
 

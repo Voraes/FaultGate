@@ -19,6 +19,7 @@ import (
 const (
 	defaultListen          = ":8080"
 	defaultShutdownTimeout = 10 * time.Second
+	maxConfigBytes         = 1 << 20
 	maxRetryBodyBytes      = 64 << 20
 	maxRetryAttempts       = 10
 	maxCaptureBodyBudget   = 64 << 20
@@ -67,6 +68,7 @@ type Capture struct {
 type Observability struct {
 	Listen        string `yaml:"listen"`
 	EventCapacity int    `yaml:"eventCapacity"`
+	Pprof         bool   `yaml:"pprof"`
 }
 
 type Fault struct {
@@ -187,10 +189,22 @@ type LoadBalancing struct {
 }
 
 func Load(path string) (*Config, error) {
-	b, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("read configuration: %w", err)
 	}
+	defer file.Close()
+	b, err := io.ReadAll(io.LimitReader(file, maxConfigBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read configuration: %w", err)
+	}
+	if len(b) > maxConfigBytes {
+		return nil, fmt.Errorf("read configuration: file exceeds %d bytes", maxConfigBytes)
+	}
+	return parse(b)
+}
+
+func parse(b []byte) (*Config, error) {
 	var cfg Config
 	dec := yaml.NewDecoder(strings.NewReader(string(b)))
 	dec.KnownFields(true)

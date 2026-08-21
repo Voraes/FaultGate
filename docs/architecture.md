@@ -1,6 +1,6 @@
 # Architecture
 
-FaultGate's Phase 4 request path is explicit:
+FaultGate's request path is explicit:
 
 ```text
 Client ──► HTTP Server ──► Route Match ──► Token Bucket ──► Timeout Context ──► Fault Engine
@@ -37,6 +37,8 @@ Metrics contain no arbitrary paths, IDs, or headers. Health targets own ticker g
 The observability hub receives immutable facts after pipeline decisions. It stores a bounded recent-event ring, fixed temporal rate buckets, and a capped set of non-blocking SSE subscribers. Dashboard state is rebuilt from authoritative atomic route/upstream snapshots plus bounded latency samples. Observability is never consulted by routing, retries, health, circuits, faults, or shadow decisions.
 
 The administrative server binds only to a validated loopback address. Static HTML, CSS, and JavaScript are embedded into the Go binary; runtime use does not require Node.js. Security headers prohibit third-party scripts, framing, referrers, and cross-origin connections.
+
+Standard pprof handlers are registered on that same loopback server only when `observability.pprof` is explicitly enabled. No profiling routes exist on the public proxy listener.
 
 Capture adds metadata synchronously to a bounded ring, while disk persistence occurs off-path. The writer snapshots the ring into a temporary mode-`0600` file and atomically renames it. Replay is a separate CLI path requiring explicit confirmation and a user-selected HTTP(S) destination.
 

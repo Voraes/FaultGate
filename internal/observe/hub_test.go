@@ -1,6 +1,7 @@
 package observe
 
 import (
+	"sync"
 	"testing"
 	"time"
 )
@@ -36,6 +37,9 @@ func TestHubSubscriptionDoesNotBlockPublish(t *testing.T) {
 	if len(stream) != subscriberDepth {
 		t.Fatalf("subscriber buffer=%d", len(stream))
 	}
+	if hub.Dropped() != 20 {
+		t.Fatalf("dropped=%d", hub.Dropped())
+	}
 }
 
 func TestHubCloseClosesSubscribers(t *testing.T) {
@@ -64,4 +68,39 @@ func TestRatesAreIndependentFromEventRingCapacity(t *testing.T) {
 	if len(hub.Events(0)) != 100 {
 		t.Fatalf("event ring length=%d", len(hub.Events(0)))
 	}
+}
+
+func TestConcurrentBroadcastAndSubscriptionChurn(t *testing.T) {
+	hub, _ := New(1000)
+	var publishers sync.WaitGroup
+	for publisher := 0; publisher < 16; publisher++ {
+		publishers.Add(1)
+		go func() {
+			defer publishers.Done()
+			for i := 0; i < 1000; i++ {
+				hub.Publish(Event{Type: RequestCompleted, Route: "api", Status: 200})
+			}
+		}()
+	}
+	for i := 0; i < maxSubscribers; i++ {
+		stream, cancel, ok := hub.Subscribe()
+		if !ok {
+			t.Fatal("subscription refused before limit")
+		}
+		go func() {
+			defer cancel()
+			for range 10 {
+				select {
+				case <-stream:
+				case <-time.After(time.Second):
+					return
+				}
+			}
+		}()
+	}
+	publishers.Wait()
+	if len(hub.Events(0)) != 1000 {
+		t.Fatalf("event ring length=%d", len(hub.Events(0)))
+	}
+	hub.Close()
 }

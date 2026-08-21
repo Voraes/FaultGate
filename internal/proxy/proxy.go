@@ -121,6 +121,10 @@ func (h *Handler) Close() {
 func (h *Handler) CloseIdleConnections() { h.transport.CloseIdleConnections() }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if !safeRequestPath(req.URL.Path) {
+		http.Error(w, "ambiguous request path", http.StatusBadRequest)
+		return
+	}
 	route := h.router.Match(req)
 	if route == nil {
 		http.Error(w, "no route matched", http.StatusNotFound)
@@ -222,6 +226,30 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if shadowPrimary != nil {
 		shadowPrimary <- shadow.Primary{Status: recorder.status, Latency: time.Since(started), Headers: recorder.Header().Clone(), BodyHash: recorder.bodyHash()}
 	}
+}
+
+func safeRequestPath(path string) bool {
+	if path == "" || path[0] != '/' {
+		return false
+	}
+	segmentStart := 1
+	for i := 1; i <= len(path); i++ {
+		if i < len(path) {
+			character := path[i]
+			if character == '\\' || character < 0x20 || character == 0x7f {
+				return false
+			}
+			if character != '/' {
+				continue
+			}
+		}
+		segment := path[segmentStart:i]
+		if segment == "." || segment == ".." {
+			return false
+		}
+		segmentStart = i + 1
+	}
+	return true
 }
 
 func (h *Handler) maxBuffer(route *routing.Route, retryRequested bool) int64 {

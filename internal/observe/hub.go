@@ -79,6 +79,7 @@ type Hub struct {
 	started  time.Time
 	nextID   atomic.Uint64
 	nextSeq  atomic.Uint64
+	dropped  atomic.Uint64
 
 	mu          sync.RWMutex
 	events      []Event
@@ -100,6 +101,8 @@ func New(capacity int) (*Hub, error) {
 func (h *Hub) NewRequestID() uint64 { return h.nextID.Add(1) }
 
 func (h *Hub) StartedAt() time.Time { return h.started }
+
+func (h *Hub) Dropped() uint64 { return h.dropped.Load() }
 
 func (h *Hub) Publish(event Event) {
 	if event.Timestamp.IsZero() {
@@ -124,6 +127,7 @@ func (h *Hub) Publish(event Event) {
 		select {
 		case subscriber <- event:
 		default:
+			h.dropped.Add(1)
 		}
 	}
 	h.mu.Unlock()

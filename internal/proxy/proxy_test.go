@@ -96,6 +96,50 @@ func TestProxyRoutingRewritingAndForwardedHeaders(t *testing.T) {
 	}
 }
 
+func TestRejectsAmbiguousPathsBeforeRouting(t *testing.T) {
+	var calls atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
+	defer upstream.Close()
+	h, _ := newTestHandler(t, []string{upstream.URL}, "round-robin", "/api", "/api")
+	for _, target := range []string{"http://faultgate.local/api/../admin", "http://faultgate.local/api/%2e%2e/admin", "http://faultgate.local/api/%5cadmin"} {
+		request := httptest.NewRequest(http.MethodGet, target, nil)
+		response := httptest.NewRecorder()
+		h.ServeHTTP(response, request)
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("path %q returned %d", target, response.Code)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("ambiguous paths reached upstream %d times", calls.Load())
+	}
+}
+
+func TestAbsoluteFormCannotSelectUpstreamAndHopHeadersAreRemoved(t *testing.T) {
+	received := make(chan *http.Request, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		received <- request.Clone(request.Context())
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer upstream.Close()
+	h, _ := newTestHandler(t, []string{upstream.URL}, "round-robin", "/", "")
+	request := httptest.NewRequest(http.MethodGet, "http://attacker.invalid/orders", nil)
+	request.Host = "attacker.invalid"
+	request.Header.Set("Connection", "X-Remove-Me")
+	request.Header.Set("X-Remove-Me", "secret")
+	response := httptest.NewRecorder()
+	h.ServeHTTP(response, request)
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("status=%d", response.Code)
+	}
+	forwarded := <-received
+	if forwarded.Host == "attacker.invalid" || forwarded.URL.Path != "/orders" {
+		t.Fatalf("incoming absolute-form selected destination: host=%q path=%q", forwarded.Host, forwarded.URL.Path)
+	}
+	if forwarded.Header.Get("Connection") != "" || forwarded.Header.Get("X-Remove-Me") != "" {
+		t.Fatalf("hop-by-hop headers reached upstream: %v", forwarded.Header)
+	}
+}
+
 func TestProxyRoundRobinAndMetrics(t *testing.T) {
 	servers := make([]*httptest.Server, 3)
 	urls := make([]string, 3)

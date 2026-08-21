@@ -123,3 +123,13 @@ func TestObservabilityRejectsProxyPortCollision(t *testing.T) {
 		t.Fatalf("expected port collision error, got %v", err)
 	}
 }
+
+func TestLoadRejectsOversizedConfiguration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(strings.Repeat("#", maxConfigBytes+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "file exceeds") {
+		t.Fatalf("expected size error, got %v", err)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -76,5 +77,21 @@ func TestNewRejectsLimitsOutsideValidatedConfiguration(t *testing.T) {
 		if _, err := New(cfg, nil); err == nil {
 			t.Fatalf("accepted invalid capture limits: %+v", cfg)
 		}
+	}
+}
+
+func TestNewRejectsSymbolicLinkStore(t *testing.T) {
+	directory := t.TempDir()
+	target := filepath.Join(directory, "target.json")
+	if err := os.WriteFile(target, []byte("[]"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(directory, "captures.json")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symbolic links unavailable: %v", err)
+	}
+	_, err := New(config.Capture{File: link, Capacity: 1, MaxBodyBytes: 1}, nil)
+	if err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Fatalf("expected symbolic-link rejection, got %v", err)
 	}
 }

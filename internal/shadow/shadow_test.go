@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -103,6 +105,54 @@ func TestNewRejectsLimitsOutsideValidatedConfiguration(t *testing.T) {
 		if _, err := New(cfg); err == nil {
 			t.Fatalf("accepted invalid shadow configuration: %+v", cfg)
 		}
+	}
+}
+
+func TestConcurrentDispatchNeverExceedsLimit(t *testing.T) {
+	var active atomic.Int64
+	var maximum atomic.Int64
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		current := active.Add(1)
+		for previous := maximum.Load(); current > previous && !maximum.CompareAndSwap(previous, current); previous = maximum.Load() {
+		}
+		<-release
+		active.Add(-1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	dispatcher, err := New(config.Shadow{URL: server.URL, Percentage: 100, ConcurrencyLimit: 4, Timeout: time.Second, MaxBodyBytes: 1024})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dispatcher.Start(t.Context())
+	defer dispatcher.Close()
+	var wg sync.WaitGroup
+	var channelsMu sync.Mutex
+	var accepted []chan<- Primary
+	for i := 0; i < 100; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			primary, ok := dispatcher.Dispatch(Request{Method: http.MethodGet, Path: "/", Header: make(http.Header), BodyComplete: true})
+			if ok {
+				channelsMu.Lock()
+				accepted = append(accepted, primary)
+				channelsMu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if len(accepted) == 0 || len(accepted) > 4 {
+		t.Fatalf("accepted=%d, want between 1 and 4", len(accepted))
+	}
+	close(release)
+	for _, primary := range accepted {
+		primary <- Primary{Status: http.StatusNoContent}
+	}
+	waitResults(t, dispatcher, len(accepted))
+	if got := maximum.Load(); got > 4 {
+		t.Fatalf("maximum concurrent requests=%d", got)
 	}
 }
 

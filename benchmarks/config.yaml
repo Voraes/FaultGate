@@ -1,0 +1,25 @@
+server:
+  listen: 127.0.0.1:18080
+  shutdownTimeout: 5s
+  logLevel: error
+
+observability:
+  listen: 127.0.0.1:19090
+  eventCapacity: 1000
+
+routes:
+  - name: benchmark
+    match:
+      pathPrefix: /api
+    rewrite:
+      stripPrefix: /api
+    upstreams:
+      - {name: backend-1, url: http://127.0.0.1:19001, weight: 1}
+      - {name: backend-2, url: http://127.0.0.1:19002, weight: 1}
+      - {name: backend-3, url: http://127.0.0.1:19003, weight: 1}
+    loadBalancing:
+      strategy: round-robin
+    timeout:
+      request: 2s
+    retry:
+      attempts: 1

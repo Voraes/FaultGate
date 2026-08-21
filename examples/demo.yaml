@@ -1,0 +1,57 @@
+server:
+  listen: ":8080"
+  shutdownTimeout: 5s
+  logLevel: info
+
+observability:
+  listen: 127.0.0.1:9090
+  eventCapacity: 2000
+  pprof: false
+
+routes:
+  - name: payments-demo
+    match:
+      pathPrefix: /payments
+    rewrite:
+      stripPrefix: /payments
+    upstreams:
+      - {name: payment-1, url: http://127.0.0.1:9001, weight: 1}
+      - {name: payment-2, url: http://127.0.0.1:9002, weight: 1}
+      - {name: payment-3, url: http://127.0.0.1:9003, weight: 1}
+    loadBalancing:
+      strategy: round-robin
+    timeout:
+      request: 2s
+    retry:
+      attempts: 2
+      backoff: fixed
+      initialDelay: 50ms
+      maxDelay: 50ms
+    circuitBreaker:
+      failureThreshold: 3
+      openDuration: 10s
+      halfOpenProbeLimit: 1
+    rateLimit:
+      requests: 100
+      window: 1s
+      burst: 20
+    healthCheck:
+      path: /health
+      interval: 500ms
+      timeout: 200ms
+      healthyThreshold: 1
+      unhealthyThreshold: 1
+    fault:
+      seed: 42
+      match:
+        methods: [GET]
+        pathPrefix: /payments/chaos
+        header: {name: X-Fault-Test, value: enabled}
+      latency: {probability: 1, delay: 500ms}
+    shadow:
+      url: http://127.0.0.1:9004
+      percentage: 100
+      concurrencyLimit: 8
+      timeout: 500ms
+      maxBodyBytes: 65536
+      compareHeaders: [Content-Type]

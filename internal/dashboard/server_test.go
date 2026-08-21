@@ -115,3 +115,20 @@ func TestServerSentEventsStreamsPublishedEvent(t *testing.T) {
 		t.Fatalf("event not streamed: %v", scanner.Err())
 	}
 }
+
+func TestPprofIsOptIn(t *testing.T) {
+	server, router, hub := testDashboard(t)
+	request := httptest.NewRequest(http.MethodGet, "/debug/pprof/", nil)
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("pprof enabled by default: status=%d", response.Code)
+	}
+
+	enabled := New(config.Observability{Listen: "127.0.0.1:9090", EventCapacity: 100, Pprof: true}, router, hub, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	response = httptest.NewRecorder()
+	enabled.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "Profile Descriptions") {
+		t.Fatalf("pprof response=%d body=%q", response.Code, response.Body.String())
+	}
+}

@@ -197,6 +197,9 @@ func runProxy(path string, stdout, stderr io.Writer) int {
 	if cfg.Capture.Enabled {
 		logger.Warn("request capture active", "file", cfg.Capture.File, "capacity", cfg.Capture.Capacity)
 	}
+	if cfg.Observability.Pprof {
+		logger.Warn("pprof profiling active", "url", "http://"+cfg.Observability.Listen+"/debug/pprof/")
+	}
 	events, err := observe.New(cfg.Observability.EventCapacity)
 	if err != nil {
 		fmt.Fprintf(stderr, "initialize observability: %v\n", err)

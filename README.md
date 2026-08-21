@@ -1,16 +1,10 @@
 # FaultGate
 
-[![CI: passing](https://img.shields.io/badge/CI-passing-brightgreen?logo=github)](.github/workflows/ci.yml)
+[![CI](https://github.com/Voraes/FaultGate/actions/workflows/ci.yml/badge.svg)](https://github.com/Voraes/FaultGate/actions/workflows/ci.yml)
 [![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Status: ON DEVELOPMENT](https://img.shields.io/badge/Status-ON%20DEVELOPMENT-orange.svg)](#development-status)
 
 FaultGate is a programmable HTTP resilience proxy for controlled development and staging environments. It can balance and protect traffic, inject deliberate failures, mirror requests to a candidate backend, and capture calls for explicit replay—all while keeping the primary response streamed and authoritative.
-
-<!-- Remove this status notice and its badge only when the final development phase is complete. -->
-<a id="development-status"></a>
-> [!NOTE]
-> **ON DEVELOPMENT** — FaultGate is being built phase by phase. Configuration and APIs may change, and no production-ready release is claimed yet. This notice will remain until the final phase is complete.
 
 > [!IMPORTANT]
 > Fault injection, shadowing, capture, and replay can change system behavior or expose sensitive traffic. They are disabled unless configured. Use them only against systems you are authorized to test.
@@ -26,8 +20,6 @@ FaultGate is a programmable HTTP resilience proxy for controlled development and
 | Shadow traffic | Percentage sampling with isolated timeouts, connection pools, concurrency, and body limits |
 | Capture and replay | Bounded persistent captures, default secret redaction, and confirmation-gated CLI replay |
 | Live observability | Embedded dashboard, bounded event streaming, request flows, and Prometheus metrics |
-
-FaultGate currently implements project phases 1–4. Performance hardening, fuzzing, and release packaging belong to the final phase and are not presented here as finished features.
 
 ## Quick start
 
@@ -68,6 +60,10 @@ done
 
 FaultGate strips `/payments` before forwarding, so each backend receives `/orders`.
 
+## Demo
+
+The polished [one-minute demo](docs/demo.md) shows balanced traffic, health removal, retries, an opening circuit, deterministic injected latency, and primary-versus-shadow comparisons in the dashboard.
+
 ## CLI
 
 ```text
@@ -97,6 +93,7 @@ transport:
 observability:
   listen: 127.0.0.1:9090
   eventCapacity: 1000
+  pprof: false
 
 capture:
   enabled: true
@@ -189,6 +186,7 @@ Routes are evaluated in order; the first match wins. Prefixes are segment-aware,
 | `capture.maxBodyBytes` | `65536` | Maximum 1 MiB per record |
 | `observability.listen` | `127.0.0.1:9090` | Must use loopback; cannot be configured as a public listener |
 | `observability.eventCapacity` | `1000` | Between `100` and `10000`; oldest events are overwritten |
+| `observability.pprof` | `false` | Registers standard Go profiles only on the loopback administrative listener |
 
 The default capture redaction list is `Authorization`, `Cookie`, `Set-Cookie`, `X-API-Key`, and FaultGate's internal shadow marker. Entries in `redactHeaders` are added to—not substituted for—these defaults.
 
@@ -312,6 +310,39 @@ FaultGate refuses records with incomplete bodies or headers. It omits redacted v
 > [!WARNING]
 > Replaying `POST`, `PUT`, `PATCH`, or `DELETE` can repeat side effects. `--confirm` acknowledges that risk; it does not make the destination safe.
 
+## Performance and profiling
+
+FaultGate includes allocation-reporting benchmarks for routing, all stateful balancing algorithms, token buckets, circuits, event broadcasting, and the complete proxy path. A reproducible ApacheBench environment exercises 100,000 requests through three local upstreams.
+
+```sh
+make bench
+./benchmarks/run.sh
+```
+
+Measured results, full methodology, limitations, and opt-in CPU/heap profiling instructions are in [`docs/performance.md`](docs/performance.md). pprof is disabled by default and is registered only on the validated loopback observability listener.
+
+## Architecture
+
+The request path keeps policy decisions explicit: route and rate checks, timeout/fault handling, bounded body preparation, health/circuit eligibility, balancing, retries, and streamed response delivery. Shadowing, capture, and observability consume bounded copies or immutable events and cannot control the authoritative path.
+
+See [`docs/architecture.md`](docs/architecture.md) for the component and synchronization model and [`docs/security-review.md`](docs/security-review.md) for the HTTP, data, concurrency, and resource-ownership review.
+
+## Docker and releases
+
+Build the minimal, non-root image locally:
+
+```sh
+docker build -t faultgate:local .
+docker run --rm \
+  -p 8080:8080 \
+  -v "$PWD/config.yaml:/config.yaml:ro" \
+  faultgate:local run /config.yaml
+```
+
+The dashboard remains loopback-only inside the container. If remote operator access is required, use an authenticated tunnel or sidecar in the same network namespace rather than rebinding FaultGate publicly.
+
+GoReleaser configuration prepares `linux` and `darwin` archives for amd64/arm64 plus `windows/amd64`, checksums, documentation, and examples. Tag-triggered GitHub releases are created as drafts for maintainer review; this repository does not claim that a release has already been published.
+
 ## Development
 
 Run the complete local verification suite:
@@ -329,13 +360,15 @@ make test
 make race
 make vet
 make build
+make fuzz-smoke
+make bench
 ```
 
 The architecture and synchronization model are described in [`docs/architecture.md`](docs/architecture.md). Contributions are welcome; see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## Security
 
-FaultGate is a reverse proxy for statically configured HTTP(S) upstreams, not an unrestricted forward proxy. Review [`SECURITY.md`](SECURITY.md) before enabling faults, shadow traffic, capture, or replay.
+FaultGate is a reverse proxy for statically configured HTTP(S) upstreams, not an unrestricted forward proxy. Review [`SECURITY.md`](SECURITY.md) and the completed [`security and resource review`](docs/security-review.md) before enabling faults, shadow traffic, capture, replay, or profiling.
 
 ## License
 

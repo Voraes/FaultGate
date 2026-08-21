@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/pprof"
 	"strconv"
 	"strings"
 	"time"
@@ -44,6 +45,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/snapshot", s.snapshot)
 	mux.HandleFunc("GET /api/events", s.events)
 	mux.HandleFunc("GET /metrics", s.metrics)
+	if s.config.Pprof {
+		mux.HandleFunc("GET /debug/pprof/", pprof.Index)
+		mux.HandleFunc("GET /debug/pprof/cmdline", pprof.Cmdline)
+		mux.HandleFunc("GET /debug/pprof/profile", pprof.Profile)
+		mux.HandleFunc("GET /debug/pprof/symbol", pprof.Symbol)
+		mux.HandleFunc("GET /debug/pprof/trace", pprof.Trace)
+	}
 	assets, err := fs.Sub(webAssets, "web")
 	if err != nil {
 		mux.HandleFunc("GET /", func(w http.ResponseWriter, _ *http.Request) {
@@ -148,6 +156,9 @@ func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
 	fmt.Fprintln(w, "# HELP faultgate_error_ratio Ratio of recent completed requests with a 5xx or transport failure.")
 	fmt.Fprintln(w, "# TYPE faultgate_error_ratio gauge")
 	fmt.Fprintf(w, "faultgate_error_ratio %s\n", strconv.FormatFloat(snapshot.Summary.ErrorRate, 'g', -1, 64))
+	fmt.Fprintln(w, "# HELP faultgate_observability_dropped_events_total Event notifications dropped for slow dashboard subscribers.")
+	fmt.Fprintln(w, "# TYPE faultgate_observability_dropped_events_total counter")
+	fmt.Fprintf(w, "faultgate_observability_dropped_events_total %d\n", snapshot.Summary.DroppedEvents)
 	fmt.Fprintln(w, "# HELP faultgate_route_requests_total Requests accepted by a route.")
 	fmt.Fprintln(w, "# TYPE faultgate_route_requests_total counter")
 	for _, route := range s.router.Routes() {

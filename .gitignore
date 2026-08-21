@@ -5,3 +5,4 @@
 .DS_Store
 .faultgate-captures.json
 .faultgate-captures.json.tmp
+.faultgate-captures.json.tmp-*
